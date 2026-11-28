@@ -21,6 +21,11 @@
 const { spawn, spawnSync } = require('node:child_process')
 const path = require('node:path')
 
+// Run from the API package whatever directory the platform invoked us in, so `prisma`
+// finds prisma/schema.prisma and the start command does not depend on a Root Directory
+// setting matching this file's location.
+process.chdir(path.join(__dirname, '..'))
+
 const ATTEMPTS = Number(process.env.MIGRATE_ATTEMPTS || 10)
 const RETRY_MS = Number(process.env.MIGRATE_RETRY_MS || 5000)
 
