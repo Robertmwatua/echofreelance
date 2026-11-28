@@ -29,22 +29,26 @@ There were two independent crash points, and fixing either alone was not enough:
 
 ## What changed
 
-**`apps/api/scripts/boot.cjs`** replaces the chained start command. It retries
-`prisma migrate deploy` while the failure looks like "cannot reach the database"
-(P1001/P1002/P1017, `ECONNREFUSED`, `ENOTFOUND`, timeouts), with a growing delay. If the
-database is still unreachable after the last attempt it starts the API anyway: the schema
-is the one the last successful deploy applied, and `/api/health` answers without touching
-the database, so the platform's health check passes while the database finishes waking.
+**`apps/api/scripts/boot.cjs`** replaces the chained start command. It tries
+`prisma migrate deploy` once, quickly. If that succeeds — the normal case — it starts the
+API with the schema already applied. If it fails because the database is unreachable
+(P1001/P1002/P1017, `ECONNREFUSED`, `ENOTFOUND`, timeouts) it starts the API *straight
+away*, so the port is listening and `/api/health` answers, and keeps retrying the migration
+behind it. Any other migration failure — a bad connection string, a conflicting migration —
+exits without starting, because retrying cannot fix those and a half-migrated schema must
+not take traffic.
 
-Any other migration failure — a bad connection string, a conflicting migration — exits
-without starting. Retrying cannot fix those, and a half-migrated schema must not take
-traffic.
+The ordering matters and the first attempt at this got it wrong. Retrying *before* starting
+fixed the crash loop but took 75 seconds to bind the port with the database down, and Render
+failed the deploy for not listening in time. Never make the port wait on the database.
 
-**`PrismaService.onModuleInit()`** retries `$connect()` five times with a growing delay and
-then gives up quietly instead of throwing. Prisma connects lazily on the first query, so an
-eager connect is an optimisation, never a reason to fail boot.
+**`PrismaService.onModuleInit()`** attempts `$connect()` once and swallows the failure
+instead of throwing. Nest aborts the whole bootstrap if it throws, so the API never
+listens. Retrying there is pointless — Prisma connects lazily on the first query — and it
+delays the port by however long the backoff runs.
 
-Both are tunable with `MIGRATE_ATTEMPTS` (default 6) and `MIGRATE_RETRY_MS` (default 3000).
+Retries behind the port are tunable with `MIGRATE_ATTEMPTS` (default 10) and
+`MIGRATE_RETRY_MS` (default 5000).
 
 ## Required: change the start command
 
@@ -74,6 +78,6 @@ to five seconds, which a waking serverless instance can exceed:
 
 ## Verified
 
-- Database unreachable: retries, starts anyway, `/api/health` returns 200 with the database
-  still down.
-- Malformed connection string (P1013): refuses to start, exits non-zero.
+- Database unreachable: the port binds immediately and `/api/health` returns 200 with the
+  database still down, while migrations retry in the background.
+- Malformed connection string (P1013): refuses to start, exits non-zero, nothing listening.
